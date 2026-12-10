@@ -12,7 +12,9 @@ and it processes every node found, using ``smartsolo_dld`` for the decode:
 
 Corrections applied to the waveforms:
 
-* Polarity inverted on all channels (IGU-16HR convention fix).
+* Polarity inverted on all channels (convention fix). This applies to both
+  the IGU-16HR geophone nodes and the BD3C broadband nodes: a co-located
+  pair shows the two record with the same raw polarity.
 * ``--layout geographic``: no rotation, N = -X, E = -Y.
   ``--layout magnetic --declination D``: horizontals rotated by D degrees
   to true north. ``--declination igrf`` computes D per station from IGRF
@@ -27,9 +29,14 @@ and an optional ``site`` column for per-station site names)
 or ``--stations-from-fdsn`` (serial numbers in a data centre's StationXML).
 Without either, the last five digits of the serial are used.
 
-The instrument response is the nominal IGU-16HR 3C response (5 Hz natural
-frequency, 0.707 damping, 76.6 V/(m/s), 24-bit ADC); it is not a per-unit
-calibration.
+The instrument response, channel codes and polarity are chosen per node from
+the device type recorded in its ``DigiSolo.LOG`` (see ``DEVICE_PROFILES``):
+
+* ``IGU-16HR 3C 5Hz``: 5 Hz geophone, 76.6 V/(m/s), channels ``DP?``.
+* ``IGU-16 BD3C 5s``: 5 s broadband, 209.4 V/(m/s) at 10 Hz, channels ``DH?``.
+
+These are nominal responses, not per-unit calibrations. A node of any other
+device type fails with a message naming the type; nothing is guessed.
 
 Usage::
 
@@ -56,13 +63,47 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import smartsolo_dld as dld  # noqa: E402
 
-# Nominal IGU-16HR 3C response: 5 Hz natural frequency, 0.707 damping.
-SENSOR_POLES = [complex(-22.211059, 22.217768), complex(-22.211059, -22.217768)]
-SENSOR_ZEROS = [0j, 0j]
-SENSOR_V_PER_M_S = 76.6
-ADC_COUNTS_PER_VOLT = 3355500.0
-RESPONSE_FREQUENCY_HZ = 50.0
-SENSOR_DESCRIPTION = "DTCC SmartSolo IGU-16HR 3C 5 Hz"
+# Nominal responses by device type. ``pattern`` is matched (case-insensitive)
+# against the ``Device Type`` line of DigiSolo.LOG. Poles and zeros are in
+# rad/s; ``sensor_v_per_m_s`` applies at ``frequency_hz``. ``a0_sign`` is the
+# sign of the normalisation factor that makes the passband response positive.
+DEVICE_PROFILES = [
+    {
+        "name": "IGU-16HR 3C 5 Hz",
+        "pattern": r"IGU-16HR\s*3C\s*5\s*Hz",
+        "poles": [complex(-22.211059, 22.217768), complex(-22.211059, -22.217768)],
+        "zeros": [0j, 0j],
+        "a0_sign": 1.0,
+        "sensor_v_per_m_s": 76.6,
+        "frequency_hz": 50.0,
+        "adc_counts_per_volt": 3355500.0,
+        "sensor_type": "SP",
+        "sensor_description": "DTCC SmartSolo IGU-16HR 3C 5 Hz",
+        "model": "IGU-16HR 3C",
+        "channel_prefix": "DP",
+        "invert": True,
+        "source": "nominal IGU-16HR 3C values: 5 Hz natural frequency, "
+                  "0.707 damping",
+    },
+    {
+        "name": "IGU-16 BD3C 5 s",
+        "pattern": r"BD3C\s*-?\s*5\s*s?",
+        "poles": [complex(-1720.4, 0.0), complex(-1.2, 0.9), complex(-1.2, -0.9)],
+        "zeros": [0j, 0j, complex(-7162.0, 0.0), complex(14164.0, 0.0)],
+        "a0_sign": -1.0,
+        "sensor_v_per_m_s": 209.4,
+        "frequency_hz": 10.0,
+        "adc_counts_per_volt": 3355440.0,
+        "sensor_type": "BB",
+        "sensor_description": "DTCC SmartSolo IGU-BD3C-5 5 s broadband",
+        "model": "IGU-BD3C-5",
+        "channel_prefix": "DH",
+        "invert": True,
+        "source": "EarthScope Nominal Response Library: sensor DT-SOLO-BB "
+                  "LP5 SG209.4, datalogger SmartSolo-IGU-BD3C-5 (FIR and "
+                  "low-cut stages not included)",
+    },
+]
 DAY = np.timedelta64(1, "D")
 
 
@@ -272,10 +313,36 @@ def node_position(node_dir: Path) -> dict:
             "scatter_m": float(np.median(np.hypot(dx, dy)))}
 
 
-def build_response(gain_db: float, gain_in_counts: bool, sample_rate: float):
-    """Builds the nominal IGU-16HR 3C response.
+def device_profile(device_type: str) -> dict:
+    """Picks the response profile for a recorded device type.
 
     Args:
+        device_type: ``Device Type`` string from DigiSolo.LOG.
+
+    Returns:
+        The matching entry of ``DEVICE_PROFILES``.
+
+    Raises:
+        ValueError: If no profile, or more than one, matches. Unknown devices
+            are refused; no default response is assumed.
+    """
+    hits = [p for p in DEVICE_PROFILES
+            if re.search(p["pattern"], device_type, re.IGNORECASE)]
+    if len(hits) != 1:
+        known = ", ".join(p["name"] for p in DEVICE_PROFILES)
+        raise ValueError(
+            f"no response profile for device type {device_type!r} "
+            f"(known: {known}); add one to DEVICE_PROFILES"
+        )
+    return hits[0]
+
+
+def build_response(profile: dict, gain_db: float, gain_in_counts: bool,
+                   sample_rate: float):
+    """Builds the nominal response for one device profile.
+
+    Args:
+        profile: Entry of ``DEVICE_PROFILES``.
         gain_db: Programmed preamp gain in dB.
         gain_in_counts: True if the waveform counts still include the gain.
         sample_rate: Sample rate in hertz.
@@ -288,17 +355,19 @@ def build_response(gain_db: float, gain_in_counts: bool, sample_rate: float):
         PolesZerosResponseStage, Response,
     )
 
-    s = 2j * np.pi * RESPONSE_FREQUENCY_HZ
-    h = np.prod([s - z for z in SENSOR_ZEROS]) / np.prod([s - p for p in SENSOR_POLES])
-    a0 = float(1.0 / abs(h))
-    adc = ADC_COUNTS_PER_VOLT * (10 ** (gain_db / 20) if gain_in_counts else 1.0)
+    freq, zeros, poles = profile["frequency_hz"], profile["zeros"], profile["poles"]
+    adc0 = profile["adc_counts_per_volt"]
+    s = 2j * np.pi * freq
+    h = np.prod([s - z for z in zeros]) / np.prod([s - p for p in poles])
+    a0 = profile["a0_sign"] * float(1.0 / abs(h))
+    adc = adc0 * (10 ** (gain_db / 20) if gain_in_counts else 1.0)
     stage1 = PolesZerosResponseStage(
-        stage_sequence_number=1, stage_gain=SENSOR_V_PER_M_S,
-        stage_gain_frequency=RESPONSE_FREQUENCY_HZ,
+        stage_sequence_number=1, stage_gain=profile["sensor_v_per_m_s"],
+        stage_gain_frequency=freq,
         input_units="M/S", output_units="V",
         pz_transfer_function_type="LAPLACE (RADIANS/SECOND)",
-        normalization_frequency=RESPONSE_FREQUENCY_HZ,
-        zeros=SENSOR_ZEROS, poles=SENSOR_POLES, normalization_factor=a0,
+        normalization_frequency=freq,
+        zeros=zeros, poles=poles, normalization_factor=a0,
         input_units_description="Velocity in Meters per Second",
     )
     stage2 = CoefficientsTypeResponseStage(
@@ -308,14 +377,14 @@ def build_response(gain_db: float, gain_in_counts: bool, sample_rate: float):
         decimation_input_sample_rate=sample_rate, decimation_factor=1,
         decimation_offset=0, decimation_delay=0.0, decimation_correction=0.0,
         description=(
-            f"24-bit ADC, {ADC_COUNTS_PER_VOLT:g} counts/V"
+            f"24-bit ADC, {adc0:g} counts/V"
             + (f", including {gain_db:g} dB preamp gain" if gain_in_counts
                else f"; {gain_db:g} dB preamp gain removed from the data")
         ),
     )
     return Response(
         instrument_sensitivity=InstrumentSensitivity(
-            value=SENSOR_V_PER_M_S * adc, frequency=RESPONSE_FREQUENCY_HZ,
+            value=profile["sensor_v_per_m_s"] * adc, frequency=freq,
             input_units="M/S", output_units="COUNTS",
         ),
         response_stages=[stage1, stage2],
@@ -323,11 +392,14 @@ def build_response(gain_db: float, gain_in_counts: bool, sample_rate: float):
 
 
 def build_station(serial, station, pos, start, end, sample_rate, gain_db,
-                  gain_in_counts, site_name, comments, country=None,
+                  gain_in_counts, site_name, comments, profile, country=None,
                   access=None):
-    """Builds an ObsPy Station with DPN, DPE, DPZ channels.
+    """Builds an ObsPy Station with north, east and vertical channels.
+
+    Channel codes are the profile's ``channel_prefix`` plus N, E, Z.
 
     Args:
+        profile: Entry of ``DEVICE_PROFILES`` for this node.
         serial: Node serial number.
         station: Station code.
         pos: Output of ``node_position``.
@@ -349,9 +421,9 @@ def build_station(serial, station, pos, start, end, sample_rate, gain_db,
 
     t0, t1 = UTCDateTime(str(start)), UTCDateTime(str(end))
     chans = []
-    for code, az, dip in (("DPN", 0.0, 0.0), ("DPE", 90.0, 0.0), ("DPZ", 0.0, -90.0)):
+    for comp, az, dip in (("N", 0.0, 0.0), ("E", 90.0, 0.0), ("Z", 0.0, -90.0)):
         chans.append(Channel(
-            code=code, location_code="", latitude=pos["latitude"],
+            code=profile["channel_prefix"] + comp, location_code="", latitude=pos["latitude"],
             longitude=pos["longitude"], elevation=pos["elevation"], depth=0.0,
             azimuth=az, dip=dip, sample_rate=sample_rate,
             sample_rate_ratio_number_samples=int(round(sample_rate * 1000))
@@ -360,12 +432,14 @@ def build_station(serial, station, pos, start, end, sample_rate, gain_db,
             if sample_rate != int(sample_rate) else 1,
             restricted_status=access,
             start_date=t0, end_date=t1,
-            sensor=Equipment(type="SP", description=SENSOR_DESCRIPTION,
-                             manufacturer="DTCC SmartSolo", model="IGU-16HR 3C",
-                             serial_number=serial),
-            data_logger=Equipment(description="IGU-16HR 3C (built-in)",
+            sensor=Equipment(type=profile["sensor_type"],
+                             description=profile["sensor_description"],
+                             manufacturer="DTCC SmartSolo",
+                             model=profile["model"], serial_number=serial),
+            data_logger=Equipment(description=f"{profile['model']} (built-in)",
                                   serial_number=serial),
-            response=build_response(gain_db, gain_in_counts, sample_rate),
+            response=build_response(profile, gain_db, gain_in_counts,
+                                    sample_rate),
         ))
     return Station(
         code=station, latitude=pos["latitude"], longitude=pos["longitude"],
@@ -377,7 +451,8 @@ def build_station(serial, station, pos, start, end, sample_rate, gain_db,
 
 
 def write_day_files(node_dir, out, network, station, x_azimuth, gain_db,
-                    remove_gain, start, end, overwrite):
+                    remove_gain, start, end, overwrite, channel_prefix="DP",
+                    invert=True):
     """Writes corrected miniSEED day files for one node.
 
     Args:
@@ -391,6 +466,8 @@ def write_day_files(node_dir, out, network, station, x_azimuth, gain_db,
         start: Optional UTC start limit (datetime64) or None.
         end: Optional UTC end limit (datetime64) or None.
         overwrite: Replace existing day files.
+        channel_prefix: Band and instrument code, e.g. ``DP`` or ``DH``.
+        invert: Multiply all channels by -1 (geophone nodes).
 
     Progress is printed for each day: samples read and megabytes written.
     Day files are written to a ``.part`` name and renamed when complete, so
@@ -431,12 +508,13 @@ def write_day_files(node_dir, out, network, station, x_azimuth, gain_db,
         if raw["Z"]:
             t_write = time.perf_counter()
             day_bytes = day_written = day_skipped = 0
-            node = dld.correct_node(raw, x_azimuth, gain_db if remove_gain else None)
+            node = dld.correct_node(raw, x_azimuth,
+                                    gain_db if remove_gain else None, invert)
             year = str(day)[:4]
             doy = int((day - np.datetime64(year, "D")).astype(int)) + 1
             segments_seen += len(node["Z"])
             for comp in "NEZ":
-                code = "DP" + comp
+                code = channel_prefix + comp
                 path = (out / year / network / station / f"{code}.D" /
                         f"{network}.{station}..{code}.D.{year}.{doy:03d}")
                 for tr in node[comp]:
@@ -457,6 +535,7 @@ def write_day_files(node_dir, out, network, station, x_azimuth, gain_db,
                 st = dld.to_obspy_stream({comp: node[comp]}, network, station)
                 for t in st:
                     t.data = cast(t.data)
+                    t.stats.channel = code
                     t.stats.starttime = UTCDateTime(str(t.stats.starttime))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 part = path.with_name(path.name + ".part")
@@ -580,6 +659,8 @@ def main(argv=None) -> int:
                 )
             used[station] = serial
             gain = dld.node_gain_db(node_dir)
+            device = dld.node_device_type(node_dir)
+            prof = device_profile(device)
             pos = node_position(node_dir)
             x_az = fixed_az
             if use_igrf:
@@ -587,6 +668,9 @@ def main(argv=None) -> int:
                 x_az = round(igrf_declination(
                     pos["latitude"], pos["longitude"], pos["elevation"],
                     h0.start_time), 3)
+            say(f"    {station}: device '{device}' -> {prof['name']} response, "
+                f"channels {prof['channel_prefix']}?, polarity "
+                f"{'inverted' if prof['invert'] else 'as recorded'}")
             say(f"    {station}: gain {gain:g} dB, position "
                 f"{pos['latitude']:.5f}, {pos['longitude']:.5f}, "
                 f"{pos['elevation']:.0f} m from {pos['n_fixes']} GPS fixes, "
@@ -613,7 +697,8 @@ def main(argv=None) -> int:
             else:
                 st = write_day_files(node_dir, args.out, args.network, station,
                                      x_az, gain, args.remove_gain, start, end,
-                                     args.overwrite)
+                                     args.overwrite, prof["channel_prefix"],
+                                     prof["invert"])
             if st["start"] is None:
                 raise ValueError("no data in the requested window")
             sta = build_station(
@@ -621,12 +706,14 @@ def main(argv=None) -> int:
                 gain, not args.remove_gain, site_name,
                 [f"Converted from raw SmartSolo DLD (serial {serial}) by "
                  "smartsolo_batch.py.",
-                 "Polarity inverted on all channels.", rotation_note, gain_note,
+                 "Polarity inverted on all channels." if prof["invert"]
+                 else "Polarity left as recorded.", rotation_note, gain_note,
                  f"Position is the median of {pos['n_fixes']} on-board GPS fixes "
                  f"(median scatter {pos['scatter_m']:.1f} m).",
-                 "Response is the nominal IGU-16HR 3C response, not a "
-                 "per-unit calibration."],
-                country=args.country, access=args.access,
+                 f"Device type '{device}'. Response is the nominal "
+                 f"{prof['name']} response ({prof['source']}), not a per-unit "
+                 "calibration."],
+                prof, country=args.country, access=args.access,
             )
             stations.append(sta)
             net = build_network(args.network, [sta], args)
@@ -639,6 +726,9 @@ def main(argv=None) -> int:
                 start=str(st["start"]), end=str(st["end"]),
                 sample_rate=st["sample_rate"], n_samples=st["n_samples"],
                 gaps_suspected=st["gaps_suspected"], gain_db=gain,
+                device_type=device, response_profile=prof["name"],
+                channels=prof["channel_prefix"] + "?",
+                polarity_inverted=prof["invert"],
                 x_azimuth_deg=x_az,
                 latitude=pos["latitude"], longitude=pos["longitude"],
                 elevation=pos["elevation"], gps_fixes=pos["n_fixes"],
@@ -686,7 +776,8 @@ def main(argv=None) -> int:
         "layout": args.layout,
         "x_azimuth_deg": "IGRF per station, see batch_summary.csv"
         if use_igrf else fixed_az,
-        "polarity_inverted": True, "gain_removed_from_data": args.remove_gain,
+        "polarity_inverted": "per device type, see batch_summary.csv",
+        "gain_removed_from_data": args.remove_gain,
         "sample_encoding": "FLOAT32" if args.remove_gain else "STEIM2 int32, "
         "rounded to nearest raw count after rotation",
         "window": [args.start, args.end], "metadata_only": args.metadata_only,
@@ -695,10 +786,17 @@ def main(argv=None) -> int:
         "station_codes_from": ("csv " if args.stations else "")
         + ("fdsn " + args.stations_from_fdsn if args.stations_from_fdsn else "")
         or "serial suffix",
-        "response": {"poles": [str(p) for p in SENSOR_POLES], "zeros": 2,
-                     "sensor_v_per_m_s": SENSOR_V_PER_M_S,
-                     "adc_counts_per_volt": ADC_COUNTS_PER_VOLT,
-                     "source": "nominal IGU-16HR 3C values"},
+        "response_profiles": {
+            p["name"]: {"poles": [str(x) for x in p["poles"]],
+                        "zeros": [str(x) for x in p["zeros"]],
+                        "sensor_v_per_m_s": p["sensor_v_per_m_s"],
+                        "frequency_hz": p["frequency_hz"],
+                        "adc_counts_per_volt": p["adc_counts_per_volt"],
+                        "channels": p["channel_prefix"] + "?",
+                        "polarity_inverted": p["invert"],
+                        "source": p["source"]}
+            for p in DEVICE_PROFILES
+            if p["name"] in {r.get("response_profile") for r in rows}},
     }
     (args.out / "processing_record.json").write_text(
         json.dumps(record, indent=2), encoding="utf-8"

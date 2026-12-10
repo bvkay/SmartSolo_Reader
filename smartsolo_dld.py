@@ -482,8 +482,9 @@ def apply_corrections(
     Applies the standard corrections for IGU-16HR data at full raw
     resolution (no integer truncation):
 
-    * Polarity: every IGU-16HR channel is inverted relative to FDSN
-      convention, so all three are multiplied by -1 (``invert=True``).
+    * Polarity: every channel is inverted relative to FDSN convention, so
+      all three are multiplied by -1 (``invert=True``). This holds for the
+      IGU-16HR geophone nodes and the BD3C broadband nodes alike.
     * Orientation: X is the node's north axis and Y its east axis. If the
       survey was laid out to geographic (true) north, leave
       ``x_azimuth_deg=0``. If it was laid out to magnetic north, pass the
@@ -592,6 +593,29 @@ def node_gain_db(node_dir) -> float:
     if len(gains) != 1:
         raise ValueError(f"expected one gain for channels 1-3, found {gains}")
     return gains.pop()
+
+
+def node_device_type(node_dir) -> str:
+    """Returns the device type the node recorded in ``DigiSolo.LOG``.
+
+    Args:
+        node_dir: Node directory.
+
+    Returns:
+        The ``Device Type`` string, for example ``IGU-16HR 3C 5Hz`` or
+        ``IGU-16 BD3C 5s``.
+
+    Raises:
+        ValueError: If no device type, or more than one, is recorded.
+    """
+    types = {
+        rec["Device Type"]
+        for rec in parse_digisolo_log(Path(node_dir) / "DigiSolo.LOG")
+        if rec["section"] == "DeviceInfo" and "Device Type" in rec
+    }
+    if len(types) != 1:
+        raise ValueError(f"expected one device type in DigiSolo.LOG, found {types}")
+    return types.pop()
 
 
 def counts_to_volts(data, gain_db: float) -> np.ndarray:
@@ -712,6 +736,8 @@ def main(argv=None) -> int:
                       help="azimuth of X east of true north, deg: 0 for a "
                            "geographic layout, the declination for a "
                            "magnetic layout (implies --correct)")
+    p_ms.add_argument("--no-invert", action="store_true",
+                      help="with corrections, keep the raw polarity")
     p_ms.add_argument("--remove-gain", action="store_true",
                       help="divide out the gain in DigiSolo.LOG; output "
                            "becomes float (implies --correct)")
@@ -722,7 +748,8 @@ def main(argv=None) -> int:
         node = read_node(args.node_dir, start=args.start, end=args.end)
         if args.correct or args.x_azimuth or args.remove_gain:
             gain = node_gain_db(args.node_dir) if args.remove_gain else None
-            node = correct_node(node, args.x_azimuth, gain)
+            node = correct_node(node, args.x_azimuth, gain,
+                                invert=not args.no_invert)
         st = to_obspy_stream(node, args.network, args.station)
         st.write(str(args.out), format="MSEED")
         print(st)

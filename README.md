@@ -1,6 +1,6 @@
 # SmartSolo_Reader
 
-Read SmartSolo IGU-16 raw `.DLD` files directly in Python, and convert a whole survey to miniSEED and StationXML.
+Read SmartSolo broadband `IGU-16 BD3C 5s` and short-period `IGU-16HR 3C 5Hz` raw `.DLD` files directly in Python, and convert a whole survey to miniSEED and StationXML.
 
 ## What is here
 
@@ -60,13 +60,13 @@ Useful options:
 Survey details for the StationXML (all optional):
 
 
-| Option                       | Effect                                                    |
-| ------------------------------ | ----------------------------------------------------------- |
-| `--network-description TEXT` | Description of the network                                |
-| `--doi DOI`                  | Network DOI, stored as an identifier                      |
-| `--citation TEXT`            | Citation, stored as a network comment                     |
-| `--country NAME`             | Country written to each station's site                    |
-| `--access open`              | Access status (`open`, `closed`, `partial`)               |
+| Option                             | Effect                                                       |
+| ------------------------------------ | -------------------------------------------------------------- |
+| `--network-description TEXT`       | Description of the network                                   |
+| `--doi DOI`                        | Network DOI, stored as an identifier                         |
+| `--citation TEXT`                  | Citation, stored as a network comment                        |
+| `--country NAME`                   | Country written to each station's site                       |
+| `--access open`                    | Access status (`open`, `closed`, `partial`)                  |
 | `--network-start`, `--network-end` | Network epoch; default is the span of the stations processed |
 
 Output:
@@ -81,12 +81,20 @@ Output:
 
 ## What is done to the data
 
-- **Polarity.** IGU-16HR channels are inverted relative to the usual convention, so all three are multiplied by -1.
+- **Polarity.** Raw channels are inverted relative to the usual convention, so all three are multiplied by -1. This applies to both the geophone and the broadband nodes; a co-located pair records with the same raw polarity.
 - **Orientation.** Raw X is the node's north axis and Y its east axis. With `--layout magnetic` the horizontals are rotated by the declination to true north; with `--layout geographic` they are not rotated. The raw files do not record which was used in the field.
-- **Gain.** The preamp gain is left in the counts and included in the StationXML response, so the miniSEED stays integer and nothing is lost. Use the StationXML written alongside the data.
+- **Gain.** The preamp gain is left in the counts and included in the StationXML response, so the miniSEED stays integer and lostless. Use the StationXML written alongside the data.
 - **Time.** Taken from the GPS week and millisecond stored with every block, minus leap seconds.
 - **Position.** Median of the node's own GPS fixes.
-- **Response.** Nominal IGU-16HR 3C values, not a per-unit calibration.
+- **Response.** Chosen per node from the device type in its `DigiSolo.LOG`. Nominal values, not a per-unit calibration:
+
+
+  | Device type       | Sensor        | Sensitivity            | Channels          | Polarity |
+  | ------------------- | --------------- | ------------------------ | ------------------- | ---------- |
+  | `IGU-16HR 3C 5Hz` | 5 Hz geophone | 76.6 V/(m/s)           | `DPN` `DPE` `DPZ` | inverted |
+  | `IGU-16 BD3C 5s`  | 5 s broadband | 209.4 V/(m/s) at 10 Hz | `DHN` `DHE` `DHZ` | inverted |
+
+  A node of any other device type fails with a message naming it; add an entry to `DEVICE_PROFILES` in `smartsolo_batch.py`. The broadband values are from the EarthScope Nominal Response Library (sensor only; the digitiser FIR and optional low-cut stages are not included).
 
 ## Read data in Python
 
@@ -120,4 +128,4 @@ One file per component, a new file every 172 800 blocks (8 days at 250 Hz).
 
 ## Limits
 
-Tested on IGU-16HR 3C nodes at 250 Hz, 24 dB gain, firmware V1.0.6.1ke. Other sample rates, firmware versions, the 1C node and recordings with gaps are untested. A few header fields are not yet identified; none affect samples or timing.
+Tested on IGU-16HR 3C nodes at 250 Hz, 24 dB gain, firmware V1.0.6.1ke, and on IGU-16 BD3C 5 s node at 250 Hz, 6 dB gain, firmware V1.1.0.7kdp. Also run on IGU-16HR 3C nodes with firmware V1.0.8.1be at 18 and 24 dB. A broadband node was checked against a co-located geophone node: same raw polarity, vertical amplitudes within about 6 % between 0.5 and 3 Hz; below about 2 Hz the two nominal responses disagree in phase. One recording with a gap (a node restart) converted correctly. Other sample rates, firmware versions and the 1C node are untested. A few header fields are not yet identified; none affect samples or timing.
