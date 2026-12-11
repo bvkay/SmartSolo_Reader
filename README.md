@@ -1,6 +1,6 @@
 # SmartSolo_Reader
 
-Read SmartSolo broadband `IGU-16 BD3C 5s` and short-period `IGU-16HR 3C 5Hz` raw `.DLD` files directly in Python, and convert a whole survey to miniSEED and StationXML.
+Read SmartSolo broadband `IGU-BD3C 5s` and short-period `IGU-16HR 3C 5Hz` raw `.DLD` files directly in Python, and convert a whole survey to miniSEED and StationXML.
 
 ## What is here
 
@@ -92,7 +92,7 @@ Output:
   | Device type       | Sensor        | Sensitivity            | Channels          | Polarity |
   | ------------------- | --------------- | ------------------------ | ------------------- | ---------- |
   | `IGU-16HR 3C 5Hz` | 5 Hz geophone | 76.6 V/(m/s)           | `DPN` `DPE` `DPZ` | inverted |
-  | `IGU-16 BD3C 5s`  | 5 s broadband | 209.4 V/(m/s) at 10 Hz | `DHN` `DHE` `DHZ` | inverted |
+  | `IGU-BD3C 5s`  | 5 s broadband | 209.4 V/(m/s) at 10 Hz | `DHN` `DHE` `DHZ` | inverted |
 
   A node of any other device type fails with a message naming it; add an entry to `DEVICE_PROFILES` in `smartsolo_batch.py`. The broadband values are from the EarthScope Nominal Response Library (sensor only; the digitiser FIR and optional low-cut stages are not included).
 
@@ -128,4 +128,4 @@ One file per component, a new file every 172 800 blocks (8 days at 250 Hz).
 
 ## Limits
 
-Tested on IGU-16HR 3C nodes at 250 Hz, 24 dB gain, firmware V1.0.6.1ke, and on IGU-16 BD3C 5 s node at 250 Hz, 6 dB gain, firmware V1.1.0.7kdp. Also run on IGU-16HR 3C nodes with firmware V1.0.8.1be at 18 and 24 dB. A broadband node was checked against a co-located geophone node: same raw polarity, vertical amplitudes within about 6 % between 0.5 and 3 Hz; below about 2 Hz the two nominal responses disagree in phase. One recording with a gap (a node restart) converted correctly. Other sample rates, firmware versions and the 1C node are untested. A few header fields are not yet identified; none affect samples or timing.
+Tested on IGU-16HR 3C nodes at 250 Hz, 24 dB gain, firmware V1.0.6.1ke, and on IGU-BD3C 5 s node at 250 Hz, 6 dB gain, firmware V1.1.0.7kdp. Also run on IGU-16HR 3C nodes with firmware V1.0.8.1be at 18 and 24 dB. A broadband node was checked against a co-located geophone node: same raw polarity, vertical amplitudes within about 6 % between 0.5 and 3 Hz; below about 2 Hz the two nominal responses disagree in phase. One recording with a gap (a node restart) converted correctly. Other sample rates, firmware versions and the 1C node are untested. A few header fields are not yet identified; none affect samples or timing.
